@@ -1,0 +1,82 @@
+node:
+  id: B
+  label: "Bhome"
+  wg_ip: "10.8.0.2"
+
+server:
+  bind_host: "10.8.0.2"
+  bind_port: 8787
+  public_base_url: "http://10.8.0.2:8787"
+
+storage:
+  root: "/srv/warp"
+  temp_dir: "/srv/warp/tmp"
+  state_dir: "/srv/warp/state"
+  log_dir: "/srv/warp/logs"
+  max_file_size_mb: 1024
+  ttl_hours: 24
+
+zones:
+  home:
+    path: "/srv/warp/incoming/home"
+    allow_extensions: [".md", ".txt", ".json", ".yaml", ".yml", ".pdf"]
+  images:
+    path: "/srv/warp/incoming/images"
+    allow_extensions: [".jpg", ".jpeg", ".png", ".webp", ".gif"]
+  media:
+    path: "/srv/warp/incoming/media"
+    allow_extensions: [".mp3", ".wav", ".mp4", ".mkv", ".webm"]
+  misc:
+    path: "/srv/warp/incoming/misc"
+    allow_extensions: []
+
+classify:
+  default_zone: "misc"
+  by_extension:
+    ".md": "home"
+    ".txt": "home"
+    ".json": "home"
+    ".yaml": "home"
+    ".yml": "home"
+    ".pdf": "home"
+    ".jpg": "images"
+    ".jpeg": "images"
+    ".png": "images"
+    ".webp": "images"
+    ".gif": "images"
+    ".mp3": "media"
+    ".wav": "media"
+    ".mp4": "media"
+    ".mkv": "media"
+    ".webm": "media"
+
+peers:
+  A:
+    label: "Ahome"
+    base_url: "http://10.8.0.1:8787"
+    zones_hint: ["home", "images", "media", "misc"]
+  C:
+    label: "Chome"
+    base_url: "http://10.8.0.3:8787"
+    zones_hint: ["home", "images", "media", "misc"]
+
+transfer:
+  chunk_size_bytes: 8388608
+  verify_sha256: true
+  allow_overwrite: true
+  journal_retention_days: 7
+
+watchdog:
+  enabled: true
+  local_health_interval_seconds: 300
+  local_health_timeout_seconds: 5
+  stall_after_failures: 2
+
+probe:
+  enabled: true
+  peer_timeout_seconds: 3
+  witness_count: 1
+
+auth:
+  mode: "none"
+  bearer_token: ""

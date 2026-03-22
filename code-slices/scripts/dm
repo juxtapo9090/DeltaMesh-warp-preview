@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage:
+  dm @bookmark/file <peer>
+  dm send @bookmark/file <peer> [--lanes N]
+  dm deliver @bookmark/file <peer> [--lanes N]
+  dm warp -p @bookmark/file <peer>
+  dm health [peer]
+  dm peers
+  dm status <transfer_id> [peer]
+  dm queue [peer]
+  dm forward <transfer_id> [peer]
+  dm forward --all [peer]
+  dm ptw request @bookmark/file <peer> [--intent send|deliver]
+  dm ptw list [peer]
+  dm ptw inspect <transfer_id> [peer]
+  dm ptw upload <transfer_id> @bookmark/file [peer]
+  dm recent [--limit N]
+  dm probe <peer> --via <peer>
+
+Examples:
+  dm @project/demo.txt B
+  dm send @project/demo.txt B
+  dm send @project/demo.txt B --lanes 4
+  dm deliver @project/demo.txt B
+  dm warp -p @project/demo.txt B
+  dm health
+  dm health B
+  dm queue B
+  dm forward tr_01HXYZ... B
+  dm forward --all B
+  dm ptw request @project/demo.txt B
+  dm ptw list B
+EOF
+}
+
+ENV_FILE="${DELTAMESH_ENV_FILE:-/etc/deltamesh/deltamesh.env}"
+if [[ -f "$ENV_FILE" ]]; then
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+fi
+
+if [[ -z "${DELTAMESH_HOME:-}" ]]; then
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  for candidate in "$(cd "$SCRIPT_DIR/../.." && pwd)" "$HOME/DeltaMesh-warp" "$HOME/deltamesh"; do
+    if [[ -d "$candidate" ]]; then
+      DELTAMESH_HOME="$candidate"
+      break
+    fi
+  done
+fi
+
+if [[ -z "${DELTAMESH_CONFIG:-}" ]]; then
+  echo "Deltamesh config not set. Install systemd or export DELTAMESH_CONFIG." >&2
+  exit 1
+fi
+
+if [[ -z "${DELTAMESH_HOME:-}" || ! -x "$DELTAMESH_HOME/scripts/deltamesh" ]]; then
+  echo "Deltamesh home not found: ${DELTAMESH_HOME:-unset}" >&2
+  exit 1
+fi
+
+WARP_SHARED_FILE="/var/lib/warp/bookmarks"
+WARP_USER_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/warp/bookmarks"
+
+warp_shared_writable() {
+  if [[ -e "$WARP_SHARED_FILE" ]]; then
+    [[ -w "$WARP_SHARED_FILE" ]]
+  else
+    [[ -w "$(dirname "$WARP_SHARED_FILE")" ]]
+  fi
+}
+
+warp_lookup() {
+  local target="$1"
+  local name="${target#@}"
+  name="${name%%/*}"
+  local match=""
+  if [[ -n "${WARP_FILE:-}" ]]; then
+    [[ -f "$WARP_FILE" ]] || return 1
+    awk -F= -v key="$name" '$1 == key { print substr($0, index($0, "=") + 1); exit }' "$WARP_FILE"
+    return
+  fi
+  if warp_shared_writable; then
+    [[ -f "$WARP_SHARED_FILE" ]] || return 1
+    match="$(awk -F= -v key="$name" '$1 == key { print substr($0, index($0, "=") + 1); exit }' "$WARP_SHARED_FILE")"
+  else
+    if [[ -f "$WARP_USER_FILE" ]]; then
+      match="$(awk -F= -v key="$name" '$1 == key { print substr($0, index($0, "=") + 1); exit }' "$WARP_USER_FILE")"
+    fi
+    if [[ -z "$match" && -f "$WARP_SHARED_FILE" ]]; then
+      match="$(awk -F= -v key="$name" '$1 == key { print substr($0, index($0, "=") + 1); exit }' "$WARP_SHARED_FILE")"
+    fi
+  fi
+  [[ -n "$match" ]] || return 1
+  printf '%s\n' "$match"
+}
+
+warp_resolve() {
+  local target="$1"
+  local clean_target="${target#@}"
+  local name="${clean_target%%/*}"
+  local rest=""
+  local base_path
+
+  if [[ "$clean_target" == */* ]]; then
+    rest="${clean_target#*/}"
+  fi
+
+  base_path="$(warp_lookup "$target")"
+  if [[ -z "$base_path" ]]; then
+    echo "Unknown bookmark: @$name" >&2
+    return 1
+  fi
+
+  if [[ -n "$rest" && "$rest" != "$clean_target" ]]; then
+    printf '%s/%s\n' "$base_path" "$rest"
+  else
+    printf '%s\n' "$base_path"
+  fi
+}
+
+resolve_input_path() {
+  local input="$1"
+  if [[ "$input" == @* ]]; then
+    warp_resolve "$input"
+  else
+    printf '%s\n' "$input"
+  fi
+}
+
+if [[ $# -eq 0 ]]; then
+  usage
+  exit 1
+fi
+
+case "$1" in
+  -h|--help|help)
+    usage
+    exit 0
+    ;;
+  send)
+    if [[ $# -ge 5 && "$2" == "warp" && ( "$3" == "-p" || "$3" == "--path" ) ]]; then
+      exec "$DELTAMESH_HOME/scripts/deltamesh" --config "$DELTAMESH_CONFIG" send "$(resolve_input_path "$4")" "$5" "${@:6}"
+    fi
+    [[ $# -ge 3 ]] || { usage; exit 1; }
+    exec "$DELTAMESH_HOME/scripts/deltamesh" --config "$DELTAMESH_CONFIG" send "$(resolve_input_path "$2")" "$3" "${@:4}"
+    ;;
+  deliver)
+    if [[ $# -ge 5 && "$2" == "warp" && ( "$3" == "-p" || "$3" == "--path" ) ]]; then
+      exec "$DELTAMESH_HOME/scripts/deltamesh" --config "$DELTAMESH_CONFIG" deliver "$(resolve_input_path "$4")" "$5" "${@:6}"
+    fi
+    [[ $# -ge 3 ]] || { usage; exit 1; }
+    exec "$DELTAMESH_HOME/scripts/deltamesh" --config "$DELTAMESH_CONFIG" deliver "$(resolve_input_path "$2")" "$3" "${@:4}"
+    ;;
+  ptw)
+    [[ $# -ge 2 ]] || { usage; exit 1; }
+    case "$2" in
+      request)
+        [[ $# -ge 4 ]] || { usage; exit 1; }
+        exec "$DELTAMESH_HOME/scripts/deltamesh" --config "$DELTAMESH_CONFIG" ptw request "$(resolve_input_path "$3")" "$4" "${@:5}"
+        ;;
+      upload)
+        [[ $# -ge 4 ]] || { usage; exit 1; }
+        exec "$DELTAMESH_HOME/scripts/deltamesh" --config "$DELTAMESH_CONFIG" ptw upload "$3" "$(resolve_input_path "$4")" "${@:5}"
+        ;;
+      *)
+        exec "$DELTAMESH_HOME/scripts/deltamesh" --config "$DELTAMESH_CONFIG" "$@"
+        ;;
+    esac
+    ;;
+  warp)
+    if [[ $# -ge 4 && ( "$2" == "-p" || "$2" == "--path" ) ]]; then
+      exec "$DELTAMESH_HOME/scripts/deltamesh" --config "$DELTAMESH_CONFIG" send "$(resolve_input_path "$3")" "$4"
+    fi
+    usage
+    exit 1
+    ;;
+  @*|/*|./*|../*)
+    [[ $# -ge 2 ]] || { usage; exit 1; }
+    exec "$DELTAMESH_HOME/scripts/deltamesh" --config "$DELTAMESH_CONFIG" send "$(resolve_input_path "$1")" "$2"
+    ;;
+  *)
+    exec "$DELTAMESH_HOME/scripts/deltamesh" --config "$DELTAMESH_CONFIG" "$@"
+    ;;
+esac
